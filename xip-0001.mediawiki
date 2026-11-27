@@ -1,0 +1,380 @@
+<pre>
+  XIP: 1
+  Layer: Process
+  Title: XIP Purpose and Guidelines
+  Author: Aldianokto
+  Status: Active
+  Type: Process
+  Created: 2026-11-27
+  License: CC0-1.0
+</pre>
+
+==Abstract==
+
+An XEPAY Improvement Proposal (XIP) is a design document that proposes a change to, or gives information about, the XEPAY protocol, its reference implementation, or the processes around them. XIPs are the primary mechanism for proposing new features, for collecting community input on an issue, and for documenting design decisions that have gone into XEPAY.
+
+This XIP defines what an XIP is, which types of XIP exist, how a proposal moves from an idea to a finished document, what a well-formed XIP looks like, and who maintains the XIP repository. It also defines the additional requirements that apply to XIPs that change consensus rules, so that every change to the chain follows the same, predictable path.
+
+==Copyright==
+
+This XIP is released under the terms of the Creative Commons CC0 1.0 Universal license (<code>CC0-1.0</code>).
+
+==Motivation==
+
+XEPAY is a Proof-of-Work, account-based blockchain written in Rust. It uses SHA3-256 as its only hash function (including the Xephash proof of work) and ML-DSA-65 (FIPS 204) signatures. Its design goals are a simple, auditable, permissionless chain secured by work.
+
+Chains of this kind are not governed by a company. Their rules are the software that independent node operators, miners, exchanges and wallet authors choose to run. For that to work, a change must be:
+
+* written down precisely enough that an independent implementation can follow it;
+* discussed in public before it is shipped;
+* scheduled so that everybody has time to upgrade; and
+* traceable afterwards, so that anybody can find out why a rule is the way it is.
+
+XEPAY solves this with XEPAY Improvement Proposals (XIPs): public, numbered, versioned documents kept in a Git repository, reviewed in the open, and tied to the structure of the XEPAY rule schedule.
+
+==What is an XIP?==
+
+An XIP is a short, versioned, plain-text document with a standard header and structure. The XIP author is responsible for building consensus within the community and for documenting dissenting opinions. Because the XIPs are kept as text files in a version-controlled repository, the revision history of each XIP is the historical record of the proposal.
+
+An XIP is not the same thing as a change to the software. An accepted XIP does not oblige anybody to implement it, and an implementation does not become part of the protocol merely because it exists. A consensus change becomes real only when it is implemented, released, and then activated at a block height on the network (see [[#Consensus-changing XIPs|Consensus-changing XIPs]]).
+
+==XIP Types==
+
+There are three types of XIP:
+
+* '''Standards Track''' describes any change that affects most or all XEPAY implementations: a change to the network protocol, a change in block or transaction validity rules, a proposed new standard for addresses or message formats, or any change or addition that affects the interoperability of applications using XEPAY. A Standards Track XIP has a ''Layer'' (see below).
+* '''Informational''' describes an XEPAY design issue, or provides general guidelines or information to the community, but does not propose a new feature. Informational XIPs do not necessarily represent a community consensus or recommendation, so users and implementers are free to ignore them or follow their advice. A specification that documents existing behaviour of the reference implementation is Informational.
+* '''Process''' describes a process surrounding XEPAY, or proposes a change to (or an event in) a process. Process XIPs are like Standards Track XIPs but apply to areas other than the XEPAY protocol itself. They may propose an implementation, but not to XEPAY's codebase; they often require community consensus; unlike Informational XIPs, they are more than recommendations, and users are typically not free to ignore them. Examples include procedures, guidelines, changes to the decision-making process, and changes to the tools or environment used in XEPAY development. Any meta-XIP is also considered a Process XIP.
+
+===Standards Track layers===
+
+A Standards Track XIP must declare exactly one layer in its <code>Layer</code> header field:
+
+{| class="wikitable"
+! Layer !! Meaning !! Needs a fork?
+|-
+| Consensus (soft fork) || Makes validity rules stricter. Blocks produced by upgraded miners remain valid for nodes that have not upgraded. || Activation height, miners upgrade
+|-
+| Consensus (hard fork) || Makes validity rules looser or otherwise incompatible (new proof of work, new block or transaction format, new state root rules, new emission rule). Every node must upgrade. || Activation height, everybody upgrades
+|-
+| Peer Services || Changes to the peer-to-peer protocol (messages, handshake, relay rules that are visible on the wire). || No
+|-
+| API/RPC || Changes to the RPC interface or the command line client. || No
+|-
+| Applications || Standards for wallets and applications: address encodings, URI schemes, key derivation, message formats, wallet file formats. || No
+|}
+
+Changes to relay and mempool ''policy'' (for example the minimum relay fee) are not consensus changes. They are normally documented in the Peer Services layer, or simply in release notes if they have no interoperability impact.
+
+==XIP Workflow==
+
+===Idea===
+
+The first step is an ''idea''. An idea is not an XIP yet. Before writing an XIP, the author should discuss the idea in public (for example in a GitHub Discussion or an issue of the XIP repository) to find out whether it has been proposed before, whether it is in scope, and whether it has a chance of community support. Vetting an idea publicly saves everybody time. Asking the XEPAY community first whether an idea is original helps prevent too much time being spent on something that is guaranteed to be rejected based on prior discussions.
+
+===Draft===
+
+After the idea has been discussed, the author writes the XIP following the [[#XIP Format and Structure|format below]] and submits it to the XIP repository as a pull request. The author does '''not''' choose the XIP number. The author names the file <code>xip-draft_short-title.mediawiki</code> (or <code>.md</code>, see below) and leaves the <code>XIP</code> header field as <code>?</code>. An XIP editor assigns the next free number when the pull request is merged.
+
+An XIP editor merges the pull request as ''Draft'' when the document:
+
+* is a serious attempt, is complete enough to be reviewed, and is not a duplicate of an existing XIP;
+* is technically coherent and has a clear motivation and specification;
+* is in the correct format and has a valid header;
+* has an acceptable license; and
+* for consensus-changing XIPs, contains an activation section (see below).
+
+Editors do not judge the merit of an idea. A proposal is not rejected because an editor dislikes it.
+
+===Proposed===
+
+An XIP moves from Draft to ''Proposed'' when the author considers it finished and ready for wide review, and all of the following hold:
+
+* the specification is complete and unambiguous;
+* there is a reference implementation (or, for Process and Informational XIPs, nothing further is required) and, where applicable, test vectors;
+* the open questions that are known have been written down in the XIP;
+* for consensus-changing XIPs: the XIP has been running on the public test network (see below).
+
+The author asks an editor to change the status. The XIP stays Proposed while the community reviews it and while the implementation is merged and released.
+
+===Final / Active===
+
+* A '''Standards Track''' XIP becomes ''Final'' when its reference implementation has been merged and released and, for a consensus change, its activation height has been reached on mainnet and at least '''5,760 blocks''' (about one day at 15 s per block) have been built on top of the activation. For a Standards Track XIP of the Peer Services, API/RPC or Applications layer, ''Final'' requires a merged and released implementation and evidence of use by at least one other independent party, or the editors' decision that it is complete.
+* An '''Informational''' XIP becomes ''Final'' once it has been reviewed and its content is accepted as accurate by the editors. Informational XIPs that describe a specific version of the software should say which version.
+* A '''Process''' XIP becomes ''Active'' when it is accepted by the community and the process has begun to be used. A Process XIP may be changed while it is Active (see [[#Changes to existing XIPs|Changes to existing XIPs]]).
+
+===Withdrawn, Rejected, Deferred===
+
+* '''Withdrawn''': the author has withdrawn the proposal. A withdrawn XIP that is picked up again by the same or another author keeps its number if the author asks for it.
+* '''Rejected''': there is a consensus not to adopt the XIP, or it has stayed Draft or Proposed with no progress for more than one year and the editors, after a public notice of at least 30 days, closed it. A Rejected XIP can be revived by moving it to Draft again.
+* '''Deferred''': the XIP is technically sound but is not being pursued now (for example because it depends on work that has not happened). Deferred XIPs can return to Draft.
+
+===Obsolete and Replaced===
+
+* '''Obsolete''': a Final XIP whose content no longer applies, for example because the feature was removed by a later consensus change.
+* '''Replaced''': an XIP that has been superseded by a newer XIP. The old XIP names its successor in the <code>Superseded-By</code> header field, and the new XIP names its predecessor in <code>Replaces</code>.
+
+===Status diagram===
+
+<pre>
+                       +-----------+
+                       |   Idea    |  (public discussion, not an XIP yet)
+                       +-----+-----+
+                             |
+                             v
+   +------------+       +---------+       +------------+
+   | Withdrawn  |<------|  Draft  |------>|  Deferred  |
+   +------------+       +----+----+       +-----+------+
+                             |                  |
+        +--------------------+                  | (back to Draft)
+        |                    |                  v
+        v                    v
+  +-----------+         +----------+
+  | Rejected  |<--------| Proposed |
+  +-----------+         +----+-----+
+                             |
+                +------------+------------+
+                |                         |
+                v                         v
+         +-------------+          +--------------+
+         | Final       |          | Active       |
+         | (Standards  |          | (Process)    |
+         |  Track,     |          +------+-------+
+         |  Info)      |                 |
+         +------+------+                 |
+                |                        |
+                +----------+-------------+
+                           |
+                           v
+                 +--------------------+
+                 | Obsolete / Replaced|
+                 +--------------------+
+</pre>
+
+==What belongs in a successful XIP?==
+
+Each XIP should have the following parts. The ones marked ''(required)'' must be present in every XIP.
+
+# '''Preamble''' ''(required)'': a header of RFC 822 style fields (see below).
+# '''Abstract''' ''(required)'': a short description (about 200 words or less) of the technical issue being addressed. It must make sense without reading the rest of the document.
+# '''Copyright''' ''(required)'': the license statement (see [[#Licensing|Licensing]]).
+# '''Motivation''' ''(required)'': why the existing protocol is inadequate for the problem. A proposal without a convincing motivation is usually rejected.
+# '''Specification''' ''(required)'': the technical specification. It should describe the syntax and semantics of every new feature in enough detail that two competent teams can write interoperable implementations independently. Use RFC 2119 / RFC 8174 keywords (MUST, SHOULD, MAY) in capitals.
+# '''Rationale''' ''(required for Standards Track)'': why particular design decisions were made; alternatives that were considered; related work; evidence of community consensus or the lack of it.
+# '''Backwards Compatibility''' ''(required for Standards Track that introduces incompatibilities)'': all incompatibilities, their severity, and how the author proposes to deal with them. For consensus changes this section must state whether blocks and transactions that were valid before remain valid.
+# '''Activation''' ''(required for Consensus layers)'': see [[#Consensus-changing XIPs|Consensus-changing XIPs]].
+# '''Test Cases / Vectors''' ''(required for Consensus layers, recommended otherwise)'': inputs and expected outputs that every implementation must reproduce.
+# '''Reference Implementation''' ''(required before Proposed for Standards Track)'': a link to, or a patch for, the implementation. The reference implementation must be complete before the XIP can become Proposed.
+# '''Security Considerations''' ''(required)'': a discussion of security implications and risks, such as denial of service, consensus splits, chain reorganisation, key and address handling, and downgrade or replay issues. An XIP without this section is incomplete.
+# '''Acknowledgements, References, Changelog''' ''(optional)''.
+
+==XIP Format and Structure==
+
+===File naming===
+
+XIPs are stored in the root of the XIP repository as text files named <code>xip-NNNN.mediawiki</code>, where <code>NNNN</code> is the XIP number padded with zeros to four digits (for example <code>xip-0001.mediawiki</code>). The preferred markup is MediaWiki, as used by this document. Markdown (<code>xip-NNNN.md</code>) is also accepted, with the same header. Supporting files (images, test vectors, reference code) go in a directory called <code>xip-NNNN/</code> next to the XIP. Images should be referenced with relative links. Large binary files should be avoided.
+
+===Header preamble===
+
+Each XIP begins with a preamble enclosed in <code>&lt;pre&gt;</code> tags (MediaWiki) or in a YAML-like block (Markdown), made of <code>Name: value</code> lines in the order given below. Fields marked ''required'' must be present.
+
+{| class="wikitable"
+! Field !! Required !! Description
+|-
+| <code>XIP</code> || yes || The XIP number. Assigned by an editor; <code>?</code> before assignment.
+|-
+| <code>Layer</code> || Standards Track only || One of <code>Consensus (soft fork)</code>, <code>Consensus (hard fork)</code>, <code>Peer Services</code>, <code>API/RPC</code>, <code>Applications</code>. For Process XIPs the layer is <code>Process</code>; for Informational XIPs it may be omitted.
+|-
+| <code>Title</code> || yes || A short, descriptive title. At most 44 characters, and it should not contain the word "XIP".
+|-
+| <code>Author</code> || yes || Names of the authors, comma separated. Each author may add an email address in angle brackets (<code>Name &lt;email&gt;</code>) and/or a GitHub username in parentheses (<code>Name (@username)</code>). At least one contact method per author is encouraged, so that the editors can reach them.
+|-
+| <code>Status</code> || yes || One of <code>Draft</code>, <code>Proposed</code>, <code>Final</code>, <code>Active</code>, <code>Withdrawn</code>, <code>Rejected</code>, <code>Deferred</code>, <code>Obsolete</code>, <code>Replaced</code>.
+|-
+| <code>Type</code> || yes || One of <code>Standards Track</code>, <code>Informational</code>, <code>Process</code>.
+|-
+| <code>Created</code> || yes || The date the XIP was first written, in ISO 8601 form (<code>YYYY-MM-DD</code>).
+|-
+| <code>License</code> || yes || An SPDX identifier of an [[#Licensing|accepted license]].
+|-
+| <code>Discussions-To</code> || no || The URL of the public discussion thread (issue, GitHub Discussion, forum).
+|-
+| <code>Requires</code> || no || XIP numbers that this XIP depends on, comma separated.
+|-
+| <code>Replaces</code> || no || XIP number(s) that this XIP supersedes.
+|-
+| <code>Superseded-By</code> || no || XIP number(s) that supersede this XIP. Set by editors when the status becomes <code>Replaced</code>.
+|-
+| <code>Activation</code> || Consensus layers || A short statement of the activation rule, for example <code>height 120000 on mainnet</code>. May be <code>TBD</code> while the XIP is Draft.
+|-
+| <code>Version</code> || Informational on a specific release || The software version that the document describes, for example <code>0.3.0</code>.
+|}
+
+Dates and block heights in the preamble must be unambiguous. Block heights are decimal integers; times are UTC.
+
+===Style===
+
+XIPs should be written in clear, plain English, and be as short as the subject allows. Use consistent terminology: ''ALD'' for the smallest unit and ''XEPC'' for the coin (1 XEPC = 100,000,000 ALD); ''block'' and ''transaction'' as in the reference documentation; hexadecimal values in lowercase without a <code>0x</code> prefix unless the context calls for it. Numbers that are consensus-critical must be given exactly, with units. If a number is derived from code, the XIP should name the file and constant where it lives.
+
+==Consensus-changing XIPs==
+
+The XEPAY chain separates ''genesis parameters'', which define block 0 and never change, from ''rule parameters'', which can change only at an activation height. The reference documentation describes this separation (<code>docs/GENESIS_AND_RULES.md</code>). XIPs of the layers <code>Consensus (soft fork)</code> and <code>Consensus (hard fork)</code> must respect it, and must include the following.
+
+===Rules===
+
+# '''Genesis is immutable.''' An XIP must not propose a change to any genesis parameter (genesis timestamp, genesis difficulty, genesis message, hash or signature algorithm identifier, or the supply economics committed in the genesis block: maximum supply, initial reward, reduction interval and ratio, maximum number of eras, decimals, units per coin). A change to any of these creates a different network, which is out of scope for an XIP.
+# '''Never edit base constants.''' A rule change is added as a new entry in the rule schedule (<code>RuleEra</code>) or as a new activation constant. The old behaviour stays in the code for blocks below the activation height, so the existing chain remains valid.
+# '''No activation at height 0.''' An activation height is at least 1 on every network.
+# '''One activation height per network.''' The XIP must give the mainnet, testnet and regtest activation heights, or state how they will be chosen. Mainnet values may be marked <code>TBD</code> while the XIP is Draft, but must be fixed before the XIP becomes Proposed.
+# '''Notice.''' The release that contains the activation must be published at least '''28 days''' (about 161,280 blocks at 15 s) before the mainnet activation height is expected to be reached, so that exchanges, pools and node operators can upgrade. The height must be above the chain tip at the time of the release, plus a safety margin that covers the notice period.
+# '''Public test network first.''' The change must have been active on the public test network (<code>-testnet</code>) for at least 7 days before the XIP can become Proposed, and must be covered by regtest tests.
+# '''Hard fork or soft fork.''' The XIP must say which one it is, and explain why. A soft fork makes the rules stricter. A hard fork loosens or replaces rules and needs every node to upgrade. If in doubt, the change is treated as a hard fork.
+# '''Checkpoints.''' After the activation has been reached, a checkpoint should be added at a deep block, so that the activation cannot be rewritten (see <code>docs/CHECKPOINTS.md</code>).
+# '''Security disclosure.''' If the XIP fixes a vulnerability that is not yet public, the author follows the project's security policy (<code>docs/SECURITY.md</code>): the issue is reported privately, and the XIP is published after a fix is available.
+
+===Activation section===
+
+The ''Activation'' section of a consensus-changing XIP must contain: the activation height on each network (or the rule to select it); which blocks use the old rules and which use the new ones; what happens to nodes that have not upgraded (for a hard fork: they reject the first block that follows the new rules); the earliest release version that contains the change; and a statement on whether any parameter (for example a starting difficulty) is still to be tuned.
+
+===Cryptographic changes===
+
+An XIP that changes a cryptographic primitive (hash function, signature scheme, address derivation, proof of work) must cite the standard or paper that defines it (for example FIPS 202 for SHA3-256 and FIPS 204 for ML-DSA), state the parameter set, give test vectors from at least one independent source or implementation, and discuss the security level and known attacks.
+
+===Implementation status values===
+
+Authors should keep a short list in the XIP, or its Changelog, stating the version of the reference implementation in which the XIP was first implemented and the version in which it was activated.
+
+==XIP Editors==
+
+The XIP editors are the maintainers of the XIP repository. The initial editor is the author of this XIP. Editors are appointed and removed by consensus of the existing editors; there should be at least two editors once the community is large enough, and the project aims for editors who are independent from any single company or pool.
+
+===Responsibilities===
+
+Editors:
+
+* check that a submitted XIP is well formed (header, sections, license, style) and ready to be a Draft;
+* assign XIP numbers, in increasing order, without gaps being reused;
+* merge pull requests, change statuses as described in this document, and keep the XIP index up to date;
+* keep the discussion civil and on topic and, where necessary, mediate between authors and reviewers;
+* update the XIP when the author is unresponsive for a long period (see below).
+
+Editors do '''not''':
+
+* decide whether a proposal is a good idea (that is for the community);
+* change the technical content of an XIP without the author's agreement, except to fix typographical errors, formatting and broken links.
+
+===Workflow for editors===
+
+# A contributor opens a pull request that adds <code>xip-draft_title.mediawiki</code>.
+# An editor reviews it within a reasonable time (the aim is 14 days) and comments on problems of form. The author fixes them.
+# When the XIP meets the Draft criteria, the editor assigns the number, renames the file to <code>xip-NNNN.mediawiki</code>, sets the status to <code>Draft</code>, and merges.
+# Later pull requests that change the XIP must be approved by an author of that XIP, or, for status changes, by an editor.
+# The editors may close a pull request that stays without an answer from its author for 30 days.
+
+===Numbering===
+
+XIP numbers are assigned sequentially. A number is never reused, whatever the status of the XIP. Number 1 is this document. Editors may reserve a number for an XIP whose content they know to be in preparation.
+
+==Changes to existing XIPs==
+
+* A Draft or Proposed XIP can be edited by its authors. Substantial changes should be discussed in public first.
+* A Final Standards Track XIP must not change in a way that changes its meaning. Only corrections of typographical errors, clarifications that do not change the specification, additional test vectors, and links may be made. Substantive changes need a new XIP that ''replaces'' the old one.
+* Informational XIPs that document a specific software version may be updated to keep up with that version, as long as the <code>Version</code> field and a changelog entry say so.
+* An Active Process XIP may be changed by following the same process as for a new one: discussion, pull request, approval of the editors, and consensus of the community.
+
+==Transferring XIP ownership==
+
+It occasionally becomes necessary to transfer ownership of an XIP to a new author. The original author should be asked first, and the original author's name stays in the <code>Author</code> field, unless they ask for it to be removed. If the original author is unresponsive for at least two months and several attempts to contact them have failed, the editors may assign the XIP to another person who has asked, after publicly stating the intention for at least 14 days.
+
+==Licensing==
+
+Every XIP must be released under at least one of the following licenses, identified by the SPDX identifier in the <code>License</code> field:
+
+* <code>CC0-1.0</code> (Creative Commons CC0 1.0 Universal) – the default;
+* <code>Apache-2.0</code>, <code>MIT</code>, <code>BSD-2-Clause</code>, <code>BSD-3-Clause</code>.
+
+Code snippets that are part of an XIP and are copied from the reference implementation keep the license of the project (Apache-2.0). If the XIP uses a different license for its code, it must say so in the Copyright section. An XIP that contains text copied from another document must respect that document's license. An XIP under a license not listed above is not accepted.
+
+==Rationale==
+
+* '''A single, public, versioned record.''' Keeping proposals as files in a Git repository gives them a history, an issue tracker and review tools, without requiring any additional infrastructure.
+* '''Types and layers.''' The split between Standards Track, Informational and Process separates protocol changes, background information and procedure. The layer field adds the consensus soft/hard fork distinction, because the XEPAY reference documentation already uses these terms for its rule schedule.
+* '''Consensus rules are special.''' Because XEPAY nodes reject a block that violates the rules they run, a careless change can split the chain. The consensus section therefore makes the existing procedure (<code>docs/GENESIS_AND_RULES.md</code>) a requirement, and adds a notice period and a test network period. The numbers (28 days, 7 days, 5,760 blocks) are starting values. They are based on the 15-second block time of the network, and can be changed by a later Process XIP.
+* '''Editors are administrators, not judges.''' The editors check form and process; the merit of an idea is decided by the community and, in the end, by the operators who run the software.
+* '''MediaWiki preferred, Markdown allowed.''' MediaWiki is well suited to long, technical text with tables. Markdown is allowed because it is more widely known and better supported by tools.
+
+==Backwards Compatibility==
+
+This is the first XIP. There are no earlier XIPs. The behaviour of the network is not changed by this document.
+
+==Reference Implementation==
+
+The XEPAY reference implementation (the <code>xepay</code> repository: node <code>xepayd</code>, client <code>xepay</code>, miner <code>xepay-miner</code>, and the crate <code>xepay-crypto</code>) is the implementation that the XIPs refer to. The rule schedule that this document refers to is in <code>src/consensus/rules.rs</code> and is described in <code>docs/GENESIS_AND_RULES.md</code>.
+
+==Security Considerations==
+
+* '''Spoofed authority.''' XIPs are text; they do not change the network. A proposal does not become a rule until it is in released software and the activation height is reached. Users should not run software only because an XIP says so.
+* '''Disclosure.''' An XIP that describes an unpatched vulnerability can harm users. Authors follow the security policy and publish after a fix is available.
+* '''Social engineering of the process.''' A hostile party could propose a change that looks harmless but weakens the chain. The requirements for a reference implementation, test vectors, a public test network period and a notice period give reviewers time and material to find such problems.
+* '''Editor capture.''' Editors control the merging of the repository, but not the software that people run. The repository history is public, so changes by editors are visible.
+
+==Appendix A: XIP template==
+
+<pre>
+  XIP: ?
+  Layer: (Standards Track only) Consensus (soft fork) | Consensus (hard fork) | Peer Services | API/RPC | Applications
+  Title: (short title, at most 44 characters)
+  Author: (name, optionally <email> and/or (@github))
+  Status: Draft
+  Type: Standards Track | Informational | Process
+  Created: YYYY-MM-DD
+  License: CC0-1.0
+  Discussions-To: (URL, optional)
+  Requires: (XIP numbers, optional)
+  Activation: (Consensus layers only: height per network or TBD)
+</pre>
+
+ ==Abstract==
+ (about 200 words)
+
+ ==Copyright==
+ (license statement)
+
+ ==Motivation==
+ (why is the change needed)
+
+ ==Specification==
+ (exact, implementable text; MUST/SHOULD/MAY)
+
+ ==Rationale==
+ (design decisions, alternatives, related work)
+
+ ==Backwards Compatibility==
+ (incompatibilities and how they are handled)
+
+ ==Activation==
+ (Consensus layers: heights, old/new rule ranges, effect on non-upgraded nodes, release version)
+
+ ==Test Cases==
+ (vectors)
+
+ ==Reference Implementation==
+ (link or patch)
+
+ ==Security Considerations==
+ (risks and mitigations)
+
+==Appendix B: Checklist for authors==
+
+# The idea has been discussed in public, and I have linked the discussion.
+# The XIP is in the right file format, and has a valid header and a valid license.
+# The Abstract can be understood on its own.
+# The Specification is exact: another team could implement it without asking me.
+# For consensus changes: I have stated soft fork or hard fork, activation heights, the effect on old nodes, test vectors, and test network results.
+# I have written the Security Considerations section.
+# I have not changed any genesis parameter.
+
+==References==
+
+* [https://www.rfc-editor.org/rfc/rfc2119 RFC 2119] and [https://www.rfc-editor.org/rfc/rfc8174 RFC 8174]: Key words for use in RFCs to indicate requirement levels
+* [https://spdx.org/licenses/ SPDX License List]

@@ -1,0 +1,374 @@
+<pre>
+  XIP: 3
+  Layer: Consensus (hard fork)
+  Title: Xephash v1 Proof of Work
+  Author: Aldianokto
+  Status: Draft
+  Type: Standards Track
+  Created: 2026-11-27
+  License: CC0-1.0
+  Requires: 1, 2
+  Activation: mainnet height TBD (placeholder in v0.3.0: 60,000); testnet 100; regtest 100
+</pre>
+
+==Abstract==
+
+This XIP specifies ''Xephash v1'', the proof-of-work function of XEPAY from its activation height, and the difficulty schedule that goes with it. Before the activation a block is valid if the SHA3-256 hash of its header is not larger than the target. From the activation, a block is valid if the Xephash result computed from the header's ''seal hash'' and the nonce is not larger than the target.
+
+Xephash is a memory-hard function of the cache/dataset type, built only from SHA3-256 and 32-bit integer arithmetic. A small ''cache'' (4 MiB on mainnet) is derived from an epoch seed and is enough to verify a block in about 1–3 ms. A large ''dataset'' (128 MiB on mainnet) is derived from the cache and lets miners hash quickly: each hash reads 64 pseudo-random pages of the dataset. At the same activation the difficulty restarts at a fixed value and is retargeted every 3,600 blocks (15 hours) instead of every 69,120 blocks.
+
+This is a hard fork: nodes that do not implement it reject the first block that follows the new rules.
+
+==Copyright==
+
+This XIP is released under the terms of the Creative Commons CC0 1.0 Universal license (<code>CC0-1.0</code>).
+
+==Motivation==
+
+* '''Keep a single hash family.''' XEPAY uses SHA3-256 everywhere, so that a single primitive has to be implemented, reviewed and, if necessary, replaced. Xephash adds only integer mixing around SHA3-256.
+* '''Raise the cost of specialised hardware.''' With a plain "hash the header" rule, a function that is a single SHA3-256 invocation is very cheap to implement in custom silicon, and a small group with such hardware could dominate a young network. A rule that forces every attempt to read from a 128 MiB table makes memory bandwidth the main cost, which general-purpose hardware (CPUs, GPUs) already provides in volume. It is a mitigation, not a guarantee (see Security Considerations).
+* '''Cheap verification.''' Every full node and every light client has to verify proofs of work, including those of long header chains during synchronisation. Xephash verification needs only the 4 MiB cache (about 1–3 ms per block), so a verifier does not need the 128 MiB dataset.
+* '''A faster difficulty response.''' The legacy retarget interval is 69,120 blocks, which is 12 days at 15 s per block. For a young network where the hash rate can change by an order of magnitude in days, that is too slow. A 15-hour window reacts faster. The change per window is clamped so that a short burst of hash rate cannot move the difficulty more than a factor of four.
+
+==Specification==
+
+===Notation===
+
+* <code>H(x)</code> is SHA3-256 of the byte string <code>x</code> (32 bytes).
+* <code>a || b</code> is concatenation.
+* A ''word'' is an unsigned 32-bit integer. A 32-byte string is read as 8 little-endian words and an array of words is written to bytes as little-endian. All word arithmetic is modulo 2<sup>32</sup>.
+* <code>u64_le(n)</code> is the 8-byte little-endian encoding of <code>n</code>.
+* <code>fnv(a, b) = ((a × 0x01000193) mod 2^32) xor b</code>.
+* <code>reduce(x, n) = (x × n) >> 32</code>, computed with a 64-bit product. For <code>x</code> in 0..2<sup>32</sup>−1 and <code>n</code> ≥ 1 the result is in 0..n−1.
+* <code>words(b)</code> and <code>bytes(w)</code> convert between a 32-byte string and 8 words, as above.
+* The literal <code>"XEPHASH1"</code> is the 8 ASCII bytes <code>58 45 50 48 41 53 48 31</code>.
+
+===Parameters===
+
+Each network has fixed parameters:
+
+{| class="wikitable"
+! Parameter !! Meaning !! Mainnet !! Testnet !! Regtest
+|-
+| <code>cache_items</code> (n) || Number of 32-byte items in the cache || 131,072 (4 MiB) || 16,384 (512 KiB) || 256 (8 KiB)
+|-
+| <code>dataset_items</code> (D) || Number of 32-byte items in the dataset; a multiple of 4 || 4,194,304 (128 MiB) || 262,144 (8 MiB) || 4,096 (128 KiB)
+|-
+| <code>epoch_length</code> || Blocks per epoch || 30,000 || 30,000 || 100
+|}
+
+Fixed for all networks: <code>ACCESSES = 64</code>, <code>DATASET_PARENTS = 128</code>, <code>CACHE_ROUNDS = 3</code>, item size 32 bytes. An implementation MUST reject <code>epoch</code> values above <code>MAX_EPOCH = 1,000,000</code>; a block at such a height is invalid. A mainnet epoch lasts 30,000 × 15 s = 5.2 days.
+
+===Epoch and seed===
+
+<pre>
+epoch(height) = floor(height / epoch_length)
+seed(0)       = 32 bytes of 0x00
+seed(e)       = H(seed(e-1))                  for e >= 1     (H applied e times to the zero seed)
+</pre>
+
+All blocks of the same epoch use the same cache and dataset. The epoch of a block is determined by its height only, not by its content.
+
+===Cache===
+
+<pre>
+c[0] = H(seed)
+c[i] = H(c[i-1])                              for i = 1 .. n-1
+
+repeat CACHE_ROUNDS (3) times:
+    for i = 0 .. n-1  (in increasing order, updating in place):
+        j    = reduce( first_word(c[i]), n )        ( first_word = words(c[i])[0] )
+        c[i] = H( c[(i + n - 1) mod n]  xor  c[j] ) ( bytewise xor of two 32-byte values )
+</pre>
+
+The in-place update order is part of the specification: <code>c[(i+n−1) mod n]</code> and <code>c[j]</code> are read with the values that they have at that moment.
+
+===Dataset item===
+
+For an item index <code>i</code> (0 ≤ i < D):
+
+<pre>
+mix    = words( c[i mod n] )
+mix[0] = mix[0] xor (i as a 32-bit word)
+mix    = words( H( bytes(mix) ) )
+for j = 0 .. DATASET_PARENTS-1:                       (128 iterations)
+    p   = reduce( fnv( i xor j, mix[j mod 8] ), n )
+    pw  = words( c[p] )
+    for k = 0 .. 7:  mix[k] = fnv( mix[k], pw[k] )
+item(i) = H( bytes(mix) )
+</pre>
+
+A full dataset is the list of <code>item(0) .. item(D−1)</code>. Computing a single item from the cache costs 2 SHA3-256 evaluations and 128 pseudo-random cache reads; this is what a light verifier does. A light hash computes 256 items (64 pages of 4 items), that is 512 SHA3-256 evaluations and 32,768 cache reads.
+
+===Hash function===
+
+The inputs are a 32-byte <code>header_hash</code> (the ''seal hash'' of the block, see below), a 64-bit <code>nonce</code>, the epoch's cache (or dataset) and <code>D</code>.
+
+<pre>
+sd   = H( "XEPHASH1" || header_hash || u64_le(nonce) )
+s0   = first_word(sd)
+sw   = words(sd)
+mix[0..31] = sw[ i mod 8 ]                              for i = 0 .. 31     (the seed, 4 times: 128 bytes)
+pages = D / 4
+
+for a = 0 .. ACCESSES-1:                                (64 iterations)
+    page = reduce( fnv( a xor s0, mix[a mod 32] ), pages )
+    for t = 0 .. 3:
+        iw = words( item( page*4 + t ) )
+        for k = 0 .. 7:  mix[t*8 + k] = fnv( mix[t*8 + k], iw[k] )
+
+for j = 0 .. 7:
+    cmix[j] = fnv( fnv( fnv( mix[4j], mix[4j+1] ), mix[4j+2] ), mix[4j+3] )
+
+mix_digest = bytes(cmix)                                (32 bytes)
+result     = H( "XEPHASH1" || sd || mix_digest )
+</pre>
+
+The function returns <code>(mix_digest, result)</code>. Only <code>result</code> is compared with the target. <code>item(x)</code> is read from the full dataset (miners) or computed from the cache (verifiers); both give the same output.
+
+===Seal hash===
+
+The seal hash is the hash of the block header with the nonce set to zero and with the transactions removed:
+
+<pre>
+raw  = block hash preimage of XIP-2, Section 7.2 (header-only layout), with nonce = 0, hashed with SHA3-256
+seal = H( "XEPSEAL1" || raw )
+</pre>
+
+<code>"XEPSEAL1"</code> is the 8 ASCII bytes <code>58 45 50 53 45 41 4c 31</code>. The domain prefix ensures that a seal hash can never be equal to a block hash. The seal hash does not depend on the nonce, so a miner computes it once per block template; it depends on the transactions through <code>merkle_root</code> and on the state through <code>state_root</code>. Because the header-only layout is required, Xephash cannot activate before the state root activation (see Activation).
+
+===Proof-of-work rule===
+
+For a block at height <code>h</code>:
+
+* If <code>h</code> < <code>A</code> (the Xephash activation height): valid if the block hash, interpreted as a 256-bit big-endian integer, is ≤ the target of <code>nbits</code> (the legacy rule).
+* If <code>h</code> ≥ <code>A</code>: valid if <code>result = Xephash(seal_hash(block), block.nonce)</code> computed with the parameters of the network and the epoch of <code>h</code>, interpreted as a 256-bit big-endian integer, is ≤ the target of <code>nbits</code>. A zero target is never valid. The block hash <code>hash</code> remains the block id and is not required to be below the target.
+
+The comparison is on the 32 bytes of <code>result</code> and of the target, byte by byte from the most significant byte; equality is allowed. The value <code>mix_digest</code> is not stored in the header and is not checked.
+
+===Difficulty schedule from the activation===
+
+Let <code>A</code> be the activation height and <code>I = 3,600</code> (= 15 h / 15 s, <code>RETARGET_INTERVAL_BLOCKS_V2</code>).
+
+# The first Xephash block (height <code>A</code>) and every block until the first retarget use <code>nbits = xephash_start_nbits</code>. In v0.3.0 this is the network's genesis <code>nbits</code> (<code>0x1e0ffff0</code> on mainnet and testnet, <code>0x207fffff</code> on regtest). The block just before <code>A</code> may carry the old difficulty; the change at <code>A</code> is therefore allowed.
+# For each <code>h = A + I, A + 2I, A + 3I, …</code> with <code>h ≤ tip</code>, the difficulty is retargeted using the window of blocks <code>h − I .. h</code>: let <code>actual = MTP(h) − MTP(h − I)</code> in seconds and <code>expected = 15 × 3,600 = 54,000</code> seconds, where <code>MTP(k)</code> is the median of the timestamps (in whole seconds, i.e. milliseconds divided by 1000 with integer division) of blocks <code>max(k − 10, 0) .. k</code> (11 blocks): sort the timestamps and take the element at index <code>floor(len / 2)</code>.
+# <code>ratio = clamp( floor(actual × 256 / expected), 64, 1024 )</code>. If <code>actual = 0</code> the difficulty is unchanged.
+# <code>new_target = min( old_target × ratio / 256, pow_limit )</code>, computed on the 256-bit target (the product is saturated if it does not fit in 256 bits). <code>nbits</code> is the compact encoding of <code>new_target</code>.
+# Blocks from <code>h + 1</code> until the next retarget carry the new <code>nbits</code>. Regtest never retargets.
+# The required <code>nbits</code> is a pure function of the chain, so a node recomputes it after a restart or a reorganisation and does not store it as a separate state.
+
+Because <code>MTP(A)</code>, the start of the first window, is the median of blocks <code>A − 10 .. A</code>, of which ten are legacy blocks, the first window partly measures the old regime. This is acceptable, since the ratio is clamped.
+
+An implementation MUST compute the target arithmetic exactly as stated: <code>ratio</code> uses integer division, and the compact encoding rounds the target ''down'' to the precision of the compact form (3 bytes of mantissa).
+
+===Header-only verification===
+
+A node that receives a header at a height ≥ <code>A</code> can verify its proof of work with the cache of the epoch only, without the transactions (because of the header-only hash layout, the seal hash is computable from the header). Nodes SHOULD verify the proof of work of every header before storing it and before spending bandwidth on its block (the P2P headers-first synchronisation of XIP-2, Section 10.2).
+
+===Implementation notes (non-normative)===
+
+* A verifier keeps the caches for the current and the previous epoch (two caches); this allows verification of blocks around an epoch boundary and of short reorganisations. A node that does not need to mine never builds the dataset.
+* A miner builds the dataset (128 MiB on mainnet) once per epoch, in parallel; the result does not depend on the number of threads. A miner without enough memory can mine in light mode, which computes the 256 items of each attempt from the cache; it needs about two orders of magnitude more memory reads per attempt than full mode (32,768 cache reads against 256 dataset reads), and 512 SHA3-256 evaluations instead of 2.
+* The reference tool <code>xephash</code> (crate <code>xepay-crypto</code>) provides <code>vectors</code>, <code>bench</code> and <code>hash</code> commands.
+
+==Rationale==
+
+* '''Memory-hard structure, with SHA3-256 only.''' The structure (cache, dataset, random page reads, a final compression) was chosen for its well understood properties: cheap verification from a small cache, expensive hashing without the dataset. SHA3-256 is the only hash used, so that the whole chain depends on a single hash function. Because items are 32 bytes (one SHA3-256 output) and a page is 4 items (128 bytes), each of the 64 accesses reads 128 bytes, 8 KiB in total per attempt, which is the figure that bounds the attempt rate by memory bandwidth.
+* '''Sizes.''' The 128 MiB dataset is large enough that it does not fit in the cache of a CPU, and small enough that a low-end machine or a GPU with 1 GiB can mine. A 4 MiB cache makes light verification (64 × 4 = 256 item computations of 2 hashes and 128 cache reads each, in total 512 SHA3-256 calls and 32,768 cache reads) cost 1–3 ms. These numbers are small (a dataset of a few GiB would be a larger barrier), which keeps the entry barrier low for a young chain. A later XIP can enlarge the dataset by an activation-height change.
+* '''Epoch length of 30,000 blocks.''' With 15-second blocks this gives about 5.2 days: short enough that the seed changes, long enough that miners do not rebuild the dataset often.
+* '''Seal hash.''' The input of Xephash must not depend on the nonce, otherwise a miner would have to rebuild the whole header hash per attempt. It must depend on everything else in the header so that a proof is bound to the block's transactions and state. A prefix that differs from the block hash (<code>XEPSEAL1</code>) separates the two usages.
+* '''Domain prefix <code>XEPHASH1</code>.''' Both SHA3-256 invocations on the outside of the function carry it, so that its outputs can never coincide with an output of SHA3-256 used elsewhere in the protocol, and a change of version 1 to 2 gives different values.
+* '''Little-endian words, little-endian nonce.''' Only for this function. The rest of the protocol uses big-endian integers. Little-endian was kept because the algorithm is closest to the reference designs and is natural on the hardware that mines.
+* '''The retarget clamp and window.''' 3,600 blocks is long enough to average out the variance of block times (with exponentially distributed block intervals, the relative standard deviation of the time of 3,600 blocks is about 1/60) and short enough to follow hash-rate changes within a day. A clamp of 0.25–4 bounds the damage of a timestamp attack on a single window. The use of the median time past of 11 blocks at both ends of the window makes a single manipulated timestamp irrelevant.
+* '''Restart of the difficulty.''' Xephash hashes are not comparable with SHA3-256 header hashes (a Xephash attempt costs many times more), so the legacy difficulty is meaningless after the switch. The difficulty therefore restarts at a fixed value and the retarget corrects it. Without a restart, the first blocks could take months or the difficulty could be far too low.
+* '''Why a hard fork and not a new chain.''' Legacy blocks remain valid; only the rule for blocks from <code>A</code> on changes. The history, balances and genesis are untouched.
+
+===Open parameters===
+
+The following values are placeholders that MUST be fixed before this XIP becomes ''Proposed'' (XIP-1):
+
+# The mainnet activation height <code>A</code>. In v0.3.0 it is 60,000, and the state root activation is 50,000. Both heights must be above the chain tip with at least 28 days of notice, and <code>A</code> must not be below the state root activation.
+# <code>xephash_start_nbits</code>. It is currently the genesis difficulty (<code>0x1e0ffff0</code>), which means about 2<sup>256</sup> / (target + 1) ≈ 1,048,592 expected attempts per block, i.e. about 70 kH/s of network hash rate at 15 s per block. This must be tuned to the rate of Xephash attempts that the network can actually provide at the time of the activation; the 4× clamp then corrects any error within a few windows, but a starting value that is far too low (too hard) would make the first window very long, and one that is far too high (too easy) would produce a burst of fast blocks.
+# Final values of the parameters in the table of Section "Parameters" for mainnet, after benchmarking.
+
+==Backwards Compatibility==
+
+This is a hard fork. After the activation height, blocks that satisfy only the legacy rule (header hash below the target) are invalid, and blocks that satisfy Xephash are invalid for nodes that do not implement it. Nodes and miners must upgrade before the activation. Existing blocks, accounts and transactions are not affected. Mining software that only computes SHA3-256 of the header is not able to mine after the activation. Light clients that only verify the proof of work by the legacy rule must be updated.
+
+The activation uses the rule-schedule mechanism of XIP-2 Section 9: a feature switch constant, not below the state root activation height, and never below 1.
+
+==Activation==
+
+* '''Type:''' hard fork, by block height.
+* '''Mainnet:''' height <code>A</code> to be set (TBD, see "Open parameters"); placeholder in v0.3.0: 60,000.
+* '''Testnet:''' 100. '''Regtest:''' 100.
+* '''Rules before <code>A</code>:''' legacy SHA3-256 header hash ≤ target; legacy difficulty (retarget every 69,120 blocks).
+* '''Rules from <code>A</code>:''' Xephash v1 as above; difficulty restarts at <code>xephash_start_nbits</code> and retargets every 3,600 blocks counted from <code>A</code>.
+* '''Dependency:''' the header-only hash layout of the state root activation (<code>STATE_ROOT_ACTIVATION</code>) must be active at <code>A</code>. The reference implementation enforces this by using the larger of the two heights.
+* '''Non-upgraded nodes:''' reject the first block at height <code>A</code> and stay on the old chain. They resynchronise after installing the release; they do not need a new genesis.
+* '''First release:''' 0.3.0 contains the implementation. The release that fixes the mainnet height MUST be published at least 28 days before that height is reached.
+* '''After the activation:''' a checkpoint SHOULD be added at a deep block above <code>A</code> (see <code>docs/CHECKPOINTS.md</code>).
+
+==Test Cases==
+
+The vectors below use small parameters so that every implementation can reproduce them quickly. They are the vectors of the reference implementation (<code>crypto/src/xephash.rs</code>, test module, and the <code>xephash vectors</code> command), and were also reproduced with the independent Python implementation of Appendix A. In these vectors <code>cache_items = 64</code> and <code>dataset_items = 256</code>.
+
+Definitions: <code>fingerprint(items) = H(item_0 || item_1 || … )</code>, the SHA3-256 of the concatenation of all items. <code>header_hash = H("xephash test header")</code> (the ASCII string, 19 bytes, without quotes). <code>nonce_A = 0x0123456789abcdef</code>.
+
+===Epoch seeds===
+
+{| class="wikitable"
+! Epoch !! Seed
+|-
+| 0 || <code>0000000000000000000000000000000000000000000000000000000000000000</code>
+|-
+| 1 || <code>9e6291970cb44dd94008c79bcaf9d86f18b4b49ba5b2a04781db7199ed3b9e4e</code>
+|}
+
+===Epoch 0 (seed 0), 64-item cache, 256-item dataset===
+
+{| class="wikitable"
+! Quantity !! Value
+|-
+| fingerprint(cache) || <code>39800b1b766bdc50dc650526838b42c506a2de3bc2b2058c2625fa1899747377</code>
+|-
+| dataset item 0 || <code>83364ef4d834afe573ae46935f15df707c55e93079532923d5ffd408eb1037b0</code>
+|-
+| dataset item 255 || <code>69818ff0b99d5759a1ac9cfa7043cedcb123b16b1ce13c2e4ecab0f65f556567</code>
+|-
+| fingerprint(dataset) || <code>fa6cd43f50f909f51c9e63256bfa2b3ce33fcdd0e32b9cf888aadc253714c2e0</code>
+|-
+| Xephash(header_hash, nonce_A): <code>mix_digest</code> || <code>bc739f4eb449f0c8f8d168f8cc7f55b1978120dd4e795082b4d16d7bd4b6417d</code>
+|-
+| Xephash(header_hash, nonce_A): <code>result</code> || <code>670a354f99282c7017db57e6f0fd3f13c311e854ddcd17fbdd212c3206c35d0d</code>
+|}
+
+===Epoch 1 (seed 1), 64-item cache, 256-item dataset===
+
+{| class="wikitable"
+! Quantity !! Value
+|-
+| fingerprint(cache) || <code>453ddef5d68a9b80111c39b80110d90bb943249b47e4a53bffdf4f99cf716dd9</code>
+|-
+| fingerprint(dataset) || <code>3f9c03c9cde8c5544e2fe04a2d1d53e0b8133763588e1785572b527199c0fbc9</code>
+|-
+| <code>result</code> for (header_hash, nonce_A) || <code>1bf2f97f3fefd5d12eb9d3be8eb6be0deda6e9980c7ab8186b41cc06daf7b97b</code>
+|-
+| <code>result</code> for (header_hash, nonce = 1) || <code>41a38c82cbe94a833d78b92d3dae663938c7452a35a8754f9aefa04cab5d43fe</code>
+|}
+
+===Further requirements for implementations===
+
+* The light computation (items computed from the cache) and the full computation (items read from the dataset) MUST give the same <code>(mix_digest, result)</code> for every nonce, including 0, 1, 255, 65,536 and 2<sup>64</sup>−1.
+* The dataset MUST not depend on the number of threads used to build it.
+* A change of one bit of <code>header_hash</code> or of the nonce MUST change the result.
+* The comparison with the target is big-endian and allows equality.
+* For the network parameters of Section "Parameters", an independent implementation SHOULD publish the fingerprints of the mainnet cache and dataset of epoch 0 (produced by <code>xephash vectors</code>) in the discussion of this XIP, so that implementers can check their full-size output; these full-size fingerprints are not reproduced here because they must be generated and checked with the reference tool.
+
+==Reference Implementation==
+
+Release 0.3.0 of the XEPAY repository:
+
+* <code>crypto/src/xephash.rs</code>: cache, dataset, light and full hashing, parameters, epoch handling, unit tests;
+* <code>src/block.rs</code>: <code>seal_hash()</code>, <code>header_only()</code>;
+* <code>src/pow.rs</code>: <code>block_meets_pow()</code>, <code>mine_xephash()</code>;
+* <code>src/consensus/rules.rs</code>: <code>xephash_activation_height()</code>, <code>xephash_start_nbits()</code>, <code>retarget_after()</code>;
+* <code>src/blockchain.rs</code>: <code>adjust_difficulty()</code>, <code>compute_retarget()</code>, <code>scale_target()</code>;
+* <code>docs/XEPHASH.md</code>: description for developers.
+
+==Security Considerations==
+
+* '''Not ASIC-proof.''' Memory hardness raises the cost of building specialised hardware and puts it on the same footing as general-purpose hardware, but it does not prevent it. A 128 MiB dataset is small enough that a custom chip with on-chip memory and wide external memory could be built. A larger dataset raises the barrier but has the same limitation. The parameters can be raised by a later hard fork if specialised hardware appears.
+* '''Time–memory trade-off.''' A miner can store only the cache and compute dataset items on demand. Each attempt then needs 256 item computations of 2 SHA3-256 calls and 128 cache reads each (512 calls and 32,768 cache reads), against 64 pages (8 KiB) read from the dataset. Such a miner needs about two orders of magnitude more memory accesses per attempt, but only 4 MiB of memory. Implementations that store part of the dataset trade between the two extremes. The size of the dataset and the number of parents were chosen so that no trade-off is clearly better than full-memory mining, but this has not been independently analysed; independent review is requested before the XIP is Proposed.
+* '''Denial of service by header floods.''' Verification of a header costs 1–3 ms. A peer that sends invalid headers could use this to consume CPU. The reference node limits the rate of <code>headers</code> messages per peer and has a ban manager; implementations SHOULD run the cheap checks (linkage, <code>nbits</code> path, timestamp) before the proof of work.
+* '''Far-future epochs.''' The cache of an epoch must be built before blocks of that epoch can be verified. A header with a very large height forces the node to compute a seed that needs up to <code>epoch</code> hash iterations, and a cache. The limit <code>MAX_EPOCH</code> bounds the former. Implementations SHOULD NOT build a cache for an epoch far ahead of the epoch of their best known chain, and SHOULD check the linkage of a header before its proof of work.
+* '''Epoch change.''' At an epoch boundary, miners must switch to a new dataset. Miners that do not have the next dataset ready lose time, and verification of the first block of the epoch needs the new cache. Implementations should pre-compute the next epoch's cache in the background.
+* '''Difficulty manipulation.''' A miner with a majority of the hash rate can bias the timestamps of a window. The median-time-past at both ends and the clamp of 0.25–4 limit this; they do not remove it. A 51% attacker can in any case rewrite history at the cost of work.
+* '''Difficulty restart.''' The first blocks after the activation are mined at an estimated difficulty. If the estimate is wrong, block times are far from 15 s until the first retarget (up to 15 hours at the target speed, longer if the estimate is too hard). A chain with very few miners at that moment is vulnerable to a cheap reorganisation of those blocks. The activation height should be announced widely, miners should be ready, and a checkpoint should be added after the first retarget.
+* '''Consensus split risk.''' Any difference between implementations in word order, endianness, the in-place order of the cache rounds, or the rounding of the target arithmetic splits the chain at the activation. The test vectors above and the full-size vectors from <code>xephash vectors</code> are the protection against this; every second implementation MUST reproduce them.
+* '''Cryptographic assumptions.''' Xephash relies on SHA3-256 as a random function; it does not add a cryptographic assumption of its own. The mixing functions <code>fnv</code> and <code>reduce</code> are not cryptographic; the quality of the result rests on the outer SHA3-256 and on the use of the dataset. The function has not had independent cryptanalysis.
+
+==References==
+
+* XIP-1: XIP Purpose and Guidelines
+* XIP-2: XEPAY Core Protocol Specification (v0.3.0)
+* NIST FIPS 202: SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions
+* <code>docs/XEPHASH.md</code> in the XEPAY repository
+
+==Appendix A: Reference implementation in Python (non-normative)==
+
+The following program implements the cache, the dataset items and the hash function in Python 3 with the standard library only. It computes the vectors of Section "Test Cases" for the small parameters. It is meant for checking, not for mining; the mainnet cache (131,072 items) can be built with it, but slowly.
+
+<pre>
+import hashlib, struct, sys
+H=lambda b: hashlib.sha3_256(bytes(b)).digest()
+M=0xffffffff
+def fnv(a,b): return ((a*0x01000193)&M)^b
+def reduce(x,n): return (x*n)>>32
+def w(i): return list(struct.unpack('<8I',i))
+def b(ws): return struct.pack('<%dI'%len(ws),*ws)
+def seed(e):
+    s=bytes(32)
+    for _ in range(e): s=H(s)
+    return s
+def cache(sd,n):
+    c=[H(sd)]
+    for i in range(1,n): c.append(H(c[i-1]))
+    for _ in range(3):
+        for i in range(n):
+            v=struct.unpack('<I',c[i][:4])[0]; j=reduce(v,n)
+            a=c[(i+n-1)%n]; bb=c[j]
+            c[i]=H(bytes(x^y for x,y in zip(a,bb)))
+    return c
+def ditem(c,i):
+    n=len(c); mix=w(c[i%n]); mix[0]^=i
+    mix=w(H(b(mix)))
+    for j in range(128):
+        p=reduce(fnv(i^j,mix[j%8]),n); pw=w(c[p])
+        mix=[fnv(mix[k],pw[k]) for k in range(8)]
+    return H(b(mix))
+def xephash(fetch,dn,hh,nonce):
+    pages=dn//4
+    sd=H(b"XEPHASH1"+hh+struct.pack('<Q',nonce))
+    s0=struct.unpack('<I',sd[:4])[0]; sw=w(sd)
+    mix=[sw[i%8] for i in range(32)]
+    for a in range(64):
+        page=reduce(fnv(a^s0,mix[a%32]),pages)
+        for t in range(4):
+            iw=w(fetch(page*4+t))
+            for k in range(8):
+                mix[t*8+k]=fnv(mix[t*8+k],iw[k])
+    cm=[fnv(fnv(fnv(mix[4*j],mix[4*j+1]),mix[4*j+2]),mix[4*j+3]) for j in range(8)]
+    md=b(cm)
+    return md,H(b"XEPHASH1"+sd+md)
+def fp(items): return H(b''.join(items)).hex()
+if __name__=="__main__":
+    hh=H(b"xephash test header")
+    c=cache(seed(0),64)
+    ds=[ditem(c,i) for i in range(256)]
+    print("seed1",seed(1).hex())
+    print("cache0 fp",fp(c)); print("item0",ditem(c,0).hex()); print("item255",ditem(c,255).hex())
+    print("ds0 fp",fp(ds))
+    md,r=xephash(lambda i:ds[i],256,hh,0x0123456789abcdef)
+    print("mix",md.hex()); print("res",r.hex())
+    c1=cache(seed(1),64); ds1=[ditem(c1,i) for i in range(256)]
+    print("cache1 fp",fp(c1)); print("ds1 fp",fp(ds1))
+    print("e1 res",xephash(lambda i:ds1[i],256,hh,0x0123456789abcdef)[1].hex())
+    print("e1 nonce1",xephash(lambda i:ds1[i],256,hh,1)[1].hex())
+</pre>
+
+Expected output (the same values as in "Test Cases"):
+
+<pre>
+seed1 9e6291970cb44dd94008c79bcaf9d86f18b4b49ba5b2a04781db7199ed3b9e4e
+cache0 fp 39800b1b766bdc50dc650526838b42c506a2de3bc2b2058c2625fa1899747377
+item0 83364ef4d834afe573ae46935f15df707c55e93079532923d5ffd408eb1037b0
+item255 69818ff0b99d5759a1ac9cfa7043cedcb123b16b1ce13c2e4ecab0f65f556567
+ds0 fp fa6cd43f50f909f51c9e63256bfa2b3ce33fcdd0e32b9cf888aadc253714c2e0
+mix bc739f4eb449f0c8f8d168f8cc7f55b1978120dd4e795082b4d16d7bd4b6417d
+res 670a354f99282c7017db57e6f0fd3f13c311e854ddcd17fbdd212c3206c35d0d
+cache1 fp 453ddef5d68a9b80111c39b80110d90bb943249b47e4a53bffdf4f99cf716dd9
+ds1 fp 3f9c03c9cde8c5544e2fe04a2d1d53e0b8133763588e1785572b527199c0fbc9
+e1 res 1bf2f97f3fefd5d12eb9d3be8eb6be0deda6e9980c7ab8186b41cc06daf7b97b
+e1 nonce1 41a38c82cbe94a833d78b92d3dae663938c7452a35a8754f9aefa04cab5d43fe
+</pre>

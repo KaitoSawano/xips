@@ -1,0 +1,500 @@
+<pre>
+  XIP: 2
+  Title: XEPAY Core Protocol Specification (v0.3.0)
+  Author: Aldianokto
+  Status: Draft
+  Type: Informational
+  Created: 2026-11-27
+  License: CC0-1.0
+  Version: 0.3.0
+  Requires: 1
+</pre>
+
+==Abstract==
+
+This XIP is a versioned, self-contained description of the XEPAY protocol as implemented by release 0.3.0 of the reference implementation. XEPAY is a Proof-of-Work blockchain with an account-based ledger, SHA3-256 as its only hash function, ML-DSA-65 (FIPS 204) signatures, a 15-second target block time and a capped, geometrically decreasing emission.
+
+The document covers: network identity and genesis; monetary policy; cryptographic primitives and address encodings; account state and the state root; transaction format, hashing, signing and validity; block format, hashing and validity; difficulty and chain work (the proof-of-work function itself is specified in XIP-3); the rule schedule and the scheduled activations; and, as non-normative information, relay policy and the peer-to-peer protocol. A final section lists limitations of the current rules that were observed while writing the document, as input for later XIPs.
+
+It introduces no change to the protocol. Its purpose is to give every later XIP a stable, citable baseline.
+
+==Copyright==
+
+This XIP is released under the terms of the Creative Commons CC0 1.0 Universal license (<code>CC0-1.0</code>).
+
+==Motivation==
+
+The protocol is currently defined by the source code and by the files under <code>docs/</code> in the repository. The repository documentation states that, where they disagree, the code is right. That is a good rule for software, but it is a poor basis for proposals: a proposal needs a fixed text to say "this rule changes from A to B". It is also hard for an independent implementer, an auditor, or an exchange to know what the rules ''are'' without reading the whole code base.
+
+This XIP provides that text. It is derived from the source files <code>src/consensus/spec.rs</code>, <code>src/consensus/rules.rs</code>, <code>src/block.rs</code>, <code>src/transaction.rs</code>, <code>src/validation.rs</code>, <code>src/blockchain.rs</code>, <code>src/storage/</code>, <code>src/dilithium/</code>, <code>src/p2p/</code>, <code>crypto/src/</code>, and from <code>docs/SPECIFICATION.md</code> and <code>docs/CONSENSUS.md</code>. Every number below is taken from that code.
+
+==Status of this document==
+
+This is an ''Informational'' snapshot, not a design. If the code and this text disagree, the code is what the network runs, and this XIP has an error that should be corrected through a pull request (Informational XIPs may follow the software version, see XIP-1). Sections are marked '''Normative''' (describing consensus rules, i.e. what every node must do to stay on the same chain) or '''Informative''' (policy, background, observations).
+
+==Conventions==
+
+* The key words MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119 and RFC 8174.
+* <code>H(x)</code> is SHA3-256 (FIPS 202) of the byte string <code>x</code>. Hash values are 32 bytes; their text form is 64 lowercase hexadecimal characters.
+* <code>a || b</code> is byte concatenation.
+* <code>u64_be(n)</code> is the 8-byte big-endian encoding of an unsigned integer; <code>u32_be</code>, <code>u128_be</code> likewise (4 and 16 bytes).
+* A string field is hashed as its UTF-8 bytes. Where a <code>0x00</code> byte follows a string in a hash preimage, it is written <code>||00</code>.
+* Amounts are integers in ALD (1 XEPC = 100,000,000 ALD). Amounts are <code>u64</code>; every addition and multiplication is checked for overflow and an overflow makes the object invalid.
+* Heights are zero based: the genesis block has height (index) 0.
+* Times are in UTC. Block timestamps are in '''milliseconds''' since the Unix epoch.
+
+==1. Overview (Informative)==
+
+{| class="wikitable"
+! Item !! Value
+|-
+| Name / ticker || XEPAY / XEPC
+|-
+| Smallest unit || Aldian (ALD); 8 decimals
+|-
+| Implementation / version || Rust (edition 2021), version 0.3.0, protocol version 1
+|-
+| Consensus || Proof of Work, heaviest chain by cumulative work
+|-
+| Ledger model || Account based (balance and nonce per address)
+|-
+| Hash function || SHA3-256
+|-
+| Proof of work || Before the Xephash activation: SHA3-256 of the header ≤ target. From the activation: Xephash v1 (XIP-3)
+|-
+| Signatures || ML-DSA-65 (FIPS 204): public key 1,952 bytes, signature 3,309 bytes, secret key stored as a 32-byte seed
+|-
+| Target block time || 15 seconds (5,760 blocks per day)
+|-
+| Maximum supply || 780,000,000 XEPC (the emission schedule sums to 779,999,957.88 XEPC)
+|-
+| Block size limit || at most 1,000 transactions per block
+|}
+
+==2. Networks and genesis (Normative)==
+
+There are three networks. A node runs exactly one of them. The ''network magic'' identifies the network on the wire and is also a part of the transaction signing hash (Section 6.3), so a signature made for one network is not valid on another.
+
+{| class="wikitable"
+! Parameter !! Mainnet !! Testnet !! Regtest
+|-
+| Command line flag || (none) || <code>-testnet</code> || <code>-regtest</code>
+|-
+| Magic (ASCII / hex) || <code>XEPC</code> / <code>58455043</code> || <code>ZTES</code> / <code>5a544553</code> || <code>ZREG</code> / <code>5a524547</code>
+|-
+| P2P port || 7555 || 12255 || 18444
+|-
+| RPC port || 7554 || 12254 || 18443
+|-
+| Data directory || <code>~/.xepay</code> || <code>~/.xepay-testnet</code> || <code>~/.xepay-regtest</code>
+|-
+| Base58Check prefix byte || <code>0x4b</code> (addresses start with <code>X</code>) || <code>0x6f</code> || <code>0x6f</code>
+|-
+| Bech32 human readable part || <code>xepay</code> || <code>xtes</code> || <code>xreg</code>
+|-
+| Genesis timestamp (ms) || 1794733780684 || 1794733932120 || 1794734004433
+|-
+| Genesis time (UTC) || 2026-11-15 09:09:40 || 2026-11-15 09:12:12 || 2026-11-15 09:13:24
+|-
+| Genesis <code>nbits</code> || <code>0x1e0ffff0</code> || <code>0x1e0ffff0</code> || <code>0x207fffff</code>
+|-
+| Genesis hash || <code>00000828c058152573d532f6cfbacd535fec17f084a0aadfcc9dfaca6de69a5f</code> || <code>000009e097b67cc9806255f29717695be465077fb2b6693d8bb2cf3720c2a5ef</code> || <code>7376a1f85b4b34bdb47ba581cbce501a96284560425614764da3082a3e14fa8e</code>
+|}
+
+The genesis message is <code>XEPAY Genesis - 2026</code>. The genesis block is ''immutable''. Its hash depends only on the ''genesis parameters'': timestamp, <code>nbits</code>, message, genesis secret, output script, network name, hash and signature algorithm names, and the supply economics (maximum supply, initial reward, reduction numerator and denominator, maximum eras, decimals, units per coin). Rule parameters (Section 9) do not enter it. A node refuses to start if its genesis block does not reproduce the hash above. Block 0 keeps frozen constants: version 1, all-zero previous hash, and the first chainwork value.
+
+==3. Monetary policy (Normative)==
+
+===3.1 Block subsidy===
+
+The subsidy at height <code>h</code> is:
+
+<pre>
+era = floor(h / 5,200,000)
+if era >= 200:  subsidy = 0
+subsidy = 15 * 100,000,000                      (1,500,000,000 ALD)
+repeat era times:
+    subsidy = floor(subsidy * 9 / 10)           (checked multiplication)
+    if subsidy == 0: return 0
+return subsidy
+</pre>
+
+Properties:
+
+* An era lasts 5,200,000 blocks (about 2.47 years at 15 s).
+* The reward falls by 10% per era (it is multiplied by 9/10, rounded down), it is not halved.
+* 185 eras pay a non-zero subsidy. The last one pays 1 ALD per block. The limit of 200 eras is a hard cap.
+* The sum of the whole schedule is 779,999,957.88 XEPC, which is below the 780,000,000 XEPC limit. The supply limit is never reached by the schedule; it is a safety net, and a block that would push the supply above it is invalid.
+* The genesis block pays the era-0 subsidy of 15 XEPC.
+
+{| class="wikitable"
+! Era !! Subsidy per block !! Cumulative share of the schedule
+|-
+| 0 || 15 XEPC || 10.00%
+|-
+| 1 || 13.5 XEPC || 19.00%
+|-
+| 2 || 12.15 XEPC || 27.10%
+|-
+| 5 || 8.85735 XEPC || 46.86%
+|-
+| 6 || 7.971615 XEPC || 52.17% (50% is crossed in this era)
+|-
+| 10 || 5.23017659 XEPC || 68.62%
+|-
+| 21 || 1.6412848 XEPC || 90.15%
+|-
+| 43 || 0.16162892 XEPC || 99.03%
+|-
+| 65 || 0.0159167 XEPC || 99.90%
+|-
+| 184 || 0.00000001 XEPC (1 ALD) || 100.00%
+|}
+
+===3.2 Block reward and fees===
+
+The reward of a block is <code>reward = subsidy + total_fees</code>, where <code>total_fees</code> is the sum of the fees of the block's transactions. Fees are not burned: they go to the miner and do not create coins. The sender pays <code>amount + fee</code>; the receiver gets <code>amount</code>; the miner gets the fee as part of the reward.
+
+===3.3 Maturity===
+
+The reward is credited to the account named in the header field <code>mined_for</code> as an ''immature reward'' keyed by the height of the block. It becomes spendable after <code>COINBASE_MATURITY = 100</code> blocks (about 25 minutes). Only the ''mature balance'' (spendable balance plus matured rewards) can be spent. Total money of an account is the balance plus all of its immature rewards.
+
+===3.4 Conservation of money===
+
+A valid block changes the total money of all touched accounts by exactly its subsidy. Transfers and fees only move value between accounts. A block that changes total money by any other amount is invalid.
+
+==4. Cryptography, keys and addresses (Normative)==
+
+===4.1 Primitives===
+
+* '''Hash''': SHA3-256 (FIPS 202) everywhere, including the proof of work (XIP-3), transaction and block ids, the Merkle tree, the state trie, address derivation and the Base58Check checksum.
+* '''Signature''': ML-DSA-65 (FIPS 204, security category 3). Public key: 1,952 bytes. Signature: 3,309 bytes. The secret key is the 32-byte seed from which the expanded key is derived. A signature that is not exactly 3,309 bytes, or a key that is not exactly 1,952 bytes, is invalid.
+* The message that is signed is the 32 raw bytes of the transaction signing hash (Section 6.3). The reference implementation uses the <code>Signer</code> and <code>Verifier</code> interfaces of the <code>ml-dsa</code> Rust crate with their default behaviour.
+* '''Wallet encryption''' (not consensus): AES-256-GCM with a key derived by PBKDF2-HMAC-SHA256.
+
+===4.2 Address derivation===
+
+<pre>
+hash20  = first 20 bytes of H( public_key || "addr" )     ("addr" = 0x61 0x64 0x64 0x72)
+</pre>
+
+Two textual encodings of <code>hash20</code> exist:
+
+* '''Legacy (Base58Check)''': <code>payload = prefix_byte || hash20</code> (21 bytes). The checksum is the first 4 bytes of <code>H(H(payload))</code>. The address is <code>Base58(payload || checksum)</code>. The prefix byte depends on the network (Section 2).
+* '''Bech32''': a Bech32 string made of the human readable part from Section 2, a version number 0, and a 20-byte program equal to <code>hash20</code>.
+
+An address is accepted if it is a valid Base58Check address with a 21-byte payload and the right prefix, or a valid Bech32 address with the right human readable part and a 20-byte program. The set of valid address forms may be narrowed by a soft fork (see Section 11, item 4).
+
+The two encodings of the same key are '''different account identifiers''' (Section 5.1), because the account key is the address ''string''.
+
+===4.3 Reserved sender names===
+
+The literal sender strings <code>COINBASE</code> and <code>GENESIS</code> are reserved for protocol use (the genesis block and the coinbase record). They are not valid addresses and are never included by block builders in ordinary blocks. Account keys that begin with the byte <code>0x00</code> are reserved for node metadata.
+
+==5. Accounts and state (Normative)==
+
+===5.1 Account===
+
+State is a map from address string to account. An account has:
+
+{| class="wikitable"
+! Field !! Type !! Meaning
+|-
+| <code>nonce</code> || u64 || Number of transactions already sent from the account; the next transaction must carry exactly this value.
+|-
+| <code>balance</code> || u64 || Spendable (mature) balance in ALD.
+|-
+| <code>immature_rewards</code> || map height → amount || Block rewards that have not been merged into the balance yet.
+|-
+| <code>code</code> || bytes || Reserved. No consensus rule of v0.3.0 sets it.
+|-
+| <code>storage</code> || map 32 bytes → 32 bytes || Reserved. No consensus rule of v0.3.0 sets it.
+|}
+
+An account that is not in the state is equivalent to an account with nonce 0 and no balance. The account is stored with RLP: a list of 5 items <code>[nonce, balance, [[height, amount], ...], code, [[key, value], ...]]</code>, where both maps are in ascending key order. When two reward entries with the same height are decoded, their amounts are summed. The ordering rule makes the encoding, and therefore the state root, independent of the order in which entries were created.
+
+===5.2 Public key registry===
+
+From the state root activation height (Section 9), the first transaction of an address carries the sender's public key. The node registers the key for that address (only the first key is ever registered). Later transactions of the same address MAY leave the public key empty and are verified with the registered key. A registered key is part of the state and is undone if the block that registered it is reorganised away.
+
+===5.3 State root===
+
+From the state root activation height every header carries <code>state_root</code>, the root of a hexary Merkle Patricia Trie over:
+
+* every account: trie key <code>H(address_string)</code>, leaf value <code>H(RLP(account))</code>;
+* every registered key: trie key <code>H("pk|" || address_string)</code>, leaf value <code>H(public_key)</code>.
+
+Nodes are RLP-encoded and referenced by their SHA3-256 hash. Small nodes are not inlined. The root of an empty trie is <code>H(0x80)</code>. A block is valid only if the root computed after applying it equals the declared <code>state_root</code>. Before the activation, <code>state_root</code> MUST be empty.
+
+===5.4 Atomic application and undo data (Informative)===
+
+A block is applied to an in-memory batch first and then committed (accounts, undo data and the tip marker) in a single synced database write. A crash leaves the old or the new state, never a mixture. The node keeps undo data for the last 1,000 blocks (<code>UNDO_RETENTION</code>), which is the maximum depth of a reorganisation that it can process by rollback; deeper reorganisations require a rebuild.
+
+==6. Transactions (Normative)==
+
+===6.1 Fields===
+
+{| class="wikitable"
+! Field !! Type !! Description
+|-
+| <code>txid</code> || 32 bytes (hex) || Transaction id. MUST equal the value computed in 6.2.
+|-
+| <code>from</code> || string || Sender address.
+|-
+| <code>to</code> || string || Recipient address.
+|-
+| <code>amount</code> || u64 || Amount in ALD. MUST be greater than 0.
+|-
+| <code>fee</code> || u64 || Fee in ALD, paid to the miner.
+|-
+| <code>nonce</code> || u64 || Per-account sequence number.
+|-
+| <code>note</code> || string || Free text, at most 4,096 bytes (<code>MAX_NOTE_LEN</code>).
+|-
+| <code>public_key</code> || bytes || ML-DSA-65 public key (1,952 bytes). Mandatory for the first transaction of an address; MAY be empty afterwards once the key is registered.
+|-
+| <code>signature</code> || bytes || ML-DSA-65 signature (3,309 bytes).
+|-
+| <code>output_script</code> || string || Reserved. MUST be empty in ordinary transactions.
+|}
+
+===6.2 Transaction id===
+
+<pre>
+txid = H( from || 00 || to || 00
+          || u64_be(amount) || u64_be(fee) || u64_be(nonce)
+          || note || 00
+          || public_key || signature
+          || output_script )
+</pre>
+
+The ''txid'' commits to the complete transaction, including the public key and signature.
+
+===6.3 Signing hash===
+
+<pre>
+chain_id = lowercase hex of the 4 network magic bytes   (for example "58455043" on mainnet)
+payload  = chain_id | from | to | amount | fee | nonce | note       ("|" is the ASCII character 0x7c;
+                                                                   numbers in decimal ASCII)
+signing_hash = H(payload)
+signature    = ML-DSA-65.Sign(secret_key, signing_hash)         (the 32 raw bytes)
+</pre>
+
+The signing hash commits to the network, the addresses, the amount, the fee, the nonce and the note. It does '''not''' commit to <code>public_key</code>, <code>output_script</code> or <code>txid</code> (see Section 11, item 1).
+
+===6.4 Validity===
+
+A transaction is valid at the point of a block if all of the following hold:
+
+# <code>from</code> and <code>to</code> are valid addresses for the network (Section 4.2).
+# The key used for verification is the key carried in the transaction if it is not empty; otherwise, if the registry is active, the registered key of <code>from</code> (a transaction without a key and without a registered key is invalid). That key is 1,952 bytes, and the address derived from it equals <code>from</code>: if <code>from</code> starts with the Bech32 prefix <code>&lt;hrp&gt;1</code> the Bech32 derivation is used, otherwise the legacy derivation.
+# The signature is exactly 3,309 bytes and verifies against the signing hash with that key.
+# <code>nonce</code> equals the current nonce of <code>from</code> (there are no gaps and no replays).
+# <code>amount > 0</code>; <code>amount + fee</code> does not overflow; and <code>amount + fee ≤</code> the mature balance of <code>from</code> at the height of the block.
+# <code>note</code> is at most 4,096 bytes.
+# <code>from ≠ to</code>, except for an on-chain message (6.5).
+# <code>txid</code> equals the value from 6.2, and the transaction is not already in the chain.
+
+Applying a valid transaction subtracts <code>amount + fee</code> from the sender, adds <code>amount</code> to the recipient, and increments the sender's nonce. The fee is added to the block's <code>total_fees</code>.
+
+===6.5 On-chain message===
+
+A transaction whose note starts with the ASCII prefix <code>[MSG]</code> followed by the hexadecimal encoding of a UTF-8 message of at most 512 bytes is an ''on-chain message''. It is sent from an address to itself, with an amount of exactly 1 ALD (<code>MIN_MESSAGE_AMOUNT</code>), and it pays the normal fee. It is the only form of self-transfer that is accepted.
+
+==7. Blocks (Normative)==
+
+===7.1 Header and body===
+
+{| class="wikitable"
+! Field !! Type !! Description
+|-
+| <code>nversion</code> || u32 || Block version. Exactly 1 at every height ≥ 1 in v0.3.0 (rule <code>BLOCK_VERSION</code>).
+|-
+| <code>index</code> || u64 || Height.
+|-
+| <code>timestamp</code> || u128 || Milliseconds since the Unix epoch.
+|-
+| <code>mined_at</code> || string || Human readable time text.
+|-
+| <code>mined_for</code> || string || Address that receives the reward. MUST be non-empty and a valid address for the network (height ≥ 1).
+|-
+| <code>previous_hash</code> || string (hex) || Hash of the parent block.
+|-
+| <code>merkle_root</code> || string (hex) || Merkle root of the transaction ids (7.3).
+|-
+| <code>hash</code> || string (hex) || The block id (7.2).
+|-
+| <code>nonce</code> || u64 || Proof-of-work nonce.
+|-
+| <code>nbits</code> || u32 || Compact difficulty target (Section 8).
+|-
+| <code>reward</code>, <code>subsidy</code>, <code>total_fees</code> || u64 || As in Section 3.2. <code>reward = subsidy + total_fees</code>.
+|-
+| <code>coinbase_txid</code> || string (hex) || Id of the coinbase record, MUST equal the hex of <code>H(index || "<nowiki>|</nowiki>" || mined_for || "<nowiki>|</nowiki>" || timestamp)</code>, with <code>index</code> and <code>timestamp</code> in decimal ASCII (height ≥ 1). The reward is not a transaction inside the block's transaction list.
+|-
+| <code>blockchain_size</code> || u64 || Chain size counter.
+|-
+| <code>genesis_output_script</code> || string || Reserved (used by block 0).
+|-
+| <code>miner_pubkey</code>, <code>miner_signature</code> || string || Reserved; empty in blocks built by the reference miner. Committed by the hash, but not validated by any rule (Section 11, item 3).
+|-
+| <code>chainwork</code> || u128 || Cumulative work up to and including this block.
+|-
+| <code>state_root</code> || string (hex) || State root (5.3). Empty before the activation.
+|-
+| <code>transactions</code> || list || At most 1,000 transactions.
+|}
+
+===7.2 Block hash===
+
+The block hash is <code>H(preimage)</code>, where the preimage is the concatenation of:
+
+<pre>
+u32_be(nversion) || u64_be(index) || u128_be(timestamp)
+|| mined_at || 00 || mined_for || 00 || previous_hash || 00 || merkle_root || 00
+|| u64_be(nonce) || u32_be(nbits)
+|| u64_be(reward) || u64_be(subsidy) || u64_be(total_fees)
+|| coinbase_txid || 00 || u64_be(blockchain_size)
+|| genesis_output_script || 00 || miner_pubkey || 00 || miner_signature || 00
+|| u128_be(chainwork)
+</pre>
+
+followed by one of two endings:
+
+* '''From the state root activation height (header-only layout):''' <code>state_root || 00</code>. The hash does not contain the transactions directly; it commits to them through <code>merkle_root</code> and to the state through <code>state_root</code>. A header can therefore be verified without its block body.
+* '''Before the activation (legacy layout):''' <code>u64_be(number of transactions)</code> followed, for every transaction, by <code>from || 00 || to || 00 || u64_be(amount) || u64_be(fee) || u64_be(nonce) || note || 00 || output_script || 00 || public_key || signature</code>.
+
+All hex strings are hashed as their ASCII text, not as decoded bytes.
+
+===7.3 Merkle root===
+
+* An empty block has <code>merkle_root = hex(H("empty"))</code>.
+* Otherwise the leaves are the 32-byte decoded <code>txid</code> values in block order. If a <code>txid</code> is not 32 bytes of valid hexadecimal, the result is <code>hex(H("invalid_txid"))</code> (such a block is invalid because the root will not match).
+* While more than one node remains in a layer: if the layer has an odd number of nodes, the last node is duplicated; each pair is replaced by <code>H(left || right)</code> (64-byte input).
+* The root is the remaining node, in lowercase hex.
+
+===7.4 Block validity===
+
+A block is valid if and only if:
+
+# <code>nversion</code> is the version required at its height, <code>index</code> is the parent index plus 1, and <code>previous_hash</code> is the parent's hash.
+# <code>hash</code> equals the hash recomputed from the header (7.2).
+# The proof of work is valid (Section 8 and XIP-3).
+# <code>nbits</code> equals the difficulty required at this height, and <code>chainwork</code> equals the parent's <code>chainwork</code> plus the work of this block (Section 8.3).
+# <code>timestamp</code> is not earlier than the parent's timestamp and is at most 2 hours in the future of the node's clock.
+# The block has at most 1,000 transactions, the <code>merkle_root</code> matches the <code>txid</code>s, and every <code>txid</code> matches its transaction.
+# Every transaction is valid (6.4), applied in block order, so that several transactions of one sender must follow nonce order.
+# <code>subsidy</code> equals the schedule for the height, <code>reward = subsidy + total_fees</code>, and the supply never exceeds 780,000,000 XEPC.
+# The total money of the touched accounts changes by exactly the subsidy (3.4).
+# From the state root activation: <code>state_root</code> equals the root after applying the block. Before it: <code>state_root</code> is empty.
+# The block does not contradict a checkpoint, and does not require a reorganisation below the highest checkpoint that is already in the chain.
+
+The timestamp rule that depends on the node's clock (the 2-hour future limit) is local; it is not a rule about the chain itself. A block that is too far in the future is not permanently invalid; it can be accepted later, when the clock has caught up.
+
+==8. Difficulty and chain work (Normative)==
+
+===8.1 Compact target===
+
+<code>nbits</code> is a 32-bit compact form of a 256-bit target, with the high byte is an exponent <code>e</code>, the low 23 bits are a mantissa <code>m</code>, and bit 23 is a sign bit. The target is <code>m × 256^(e−3)</code>. A sign bit that is set, or an exponent above 32, gives a target of zero (an invalid difficulty). The proof-of-work limit (the easiest allowed target) is a network constant; the target can never be easier than it.
+
+===8.2 Required <code>nbits</code>===
+
+* '''Before the Xephash activation height''': the legacy schedule. The difficulty starts at the genesis <code>nbits</code> and is retargeted every 69,120 blocks (<code>DIFFICULTY_ADJUST_INTERVAL</code>, 12 days at 15 s) from the median-time-past of the first and last block of the window against a target timespan of <code>69,120 × 15</code> seconds. Regtest never retargets.
+* '''From the Xephash activation height''': the difficulty restarts at the fixed value <code>xephash_start_nbits</code> (currently equal to the network's genesis <code>nbits</code>) and is retargeted every 3,600 blocks (<code>RETARGET_INTERVAL_BLOCKS_V2</code> = 15 hours at 15 s) counted from the activation. The details are in XIP-3.
+
+In both schedules the retarget measures a window with the median time past (MTP) of its first and its last block, scales the target by <code>actual / expected</code> as a fixed-point ratio with 256 meaning "on schedule", clamps the ratio to 64..1024 (0.25× to 4× per window), and never exceeds the proof-of-work limit. If the measured time or the expected time is 0, the difficulty is unchanged.
+
+===8.3 Chain work===
+
+The work of one block is <code>floor(2^256 / (target + 1))</code>, saturated to 128 bits; a zero target counts as the maximum. <code>chainwork</code> is the sum over the chain. Nodes follow the valid chain with the greatest <code>chainwork</code>, not the longest one.
+
+==9. Rule schedule and activation (Normative)==
+
+===9.1 Mechanism===
+
+Rule parameters change only through an ''activation height''; genesis parameters never change (XIP-1, Section "Consensus-changing XIPs").
+
+* A '''rule era''' (<code>RuleEra</code>) pairs an activation height (≥ 1, strictly increasing) with a complete set of rule parameters: <code>max_tx_per_block</code>, <code>coinbase_maturity</code>, <code>max_note_len</code>, <code>block_version</code>. The era that was last activated at or below a height is in force there; before the first era the base rules apply. In v0.3.0 the schedules of all networks are empty, so the base rules apply everywhere: 1,000 transactions, maturity 100, note length 4,096, block version 1.
+* A '''feature switch''' is an activation constant: the feature is active at every height ≥ the constant (never below 1).
+
+===9.2 Scheduled activations===
+
+{| class="wikitable"
+! Feature !! Mainnet !! Testnet !! Regtest
+|-
+| State root, public key registry, header-only hash layout (<code>STATE_ROOT_ACTIVATION</code>) || 50,000 || 1 || 1
+|-
+| Xephash v1 and the 15-hour retarget (<code>XEPHASH_ACTIVATION</code>) || 60,000 || 100 || 100
+|}
+
+The Xephash activation height in force is the larger of its own constant and the state root activation height (Xephash needs the header-only layout, since the seal hash is computed from the header). The mainnet values are '''placeholders''' (see the note in <code>docs/SPECIFICATION.md</code>, Section 8): before the release they must be set above the chain tip plus a safety margin (XIP-1 requires at least 28 days of notice). Blocks below an activation keep the old rules, so the existing chain stays valid.
+
+===9.3 Checkpoints===
+
+Checkpoints are hard-coded block hashes per network. A block or header with a different hash at a checkpoint height is rejected, and no reorganisation may go below the highest checkpoint already in the chain. In v0.3.0 the lists are empty and only the genesis block is enforced.
+
+==10. Relay policy and peer-to-peer protocol (Informative)==
+
+This section is not consensus. Different values do not split the chain, but they affect how transactions and blocks travel.
+
+===10.1 Transaction relay and mempool===
+
+* Default wallet fee: 0.01 XEPC (1,000,000 ALD).
+* Minimum relay fee: 1 ALD per byte, raised to 2, 5 and 10 ALD per byte when the mempool is 50%, 75% and 90% full.
+* Mempool limit: 300 MiB and 20,000 transactions (20 blocks of backlog); entries expire after 14 days. A full mempool evicts the cheapest transaction only for a clearly higher-paying one.
+* Replace-by-fee: a transaction may replace another one of the same sender and nonce with at least a 10% higher fee rate.
+* Block building: highest fee rate first, while keeping each sender's transactions in nonce order.
+* Typical size: about 5.4 KB for the first transaction of an address (it carries the 1,952-byte key), about 3.4 KB after the key is registered.
+
+===10.2 Peer-to-peer protocol===
+
+* Transport: TCP. Message frame: magic (4 bytes), command (12 bytes), payload length (4 bytes), checksum (4 bytes). Maximum payload: 32 MiB.
+* Handshake: <code>version</code> and <code>verack</code>, which share the protocol version (1) and the current chain height.
+* Synchronisation: headers first (<code>getheaders</code> / <code>headers</code> / <code>getdata</code> / <code>block</code>). Every received header is checked (linkage, recomputed hash, difficulty path, proof of work, timestamp, chainwork, checkpoints) before it is accepted. About 2,000 headers per message (and about 6 MiB per response); 16 blocks in flight per peer.
+* Announcements: peers that sent <code>sendheaders</code> receive new blocks as <code>headers</code> (from the state root activation height, since then a header alone proves the block); others receive <code>inv</code>.
+* Limits: 32 peers (8 outbound); 50,000 <code>inv</code> items and 1,000 <code>addr</code> items per message; per-peer rate limits.
+* Anti-eclipse measures: persisted anchors (2 block-relay-only connections), a ban manager, and an ASN map.
+
+==11. Observations on v0.3.0 (Informative)==
+
+While writing this specification the following points were noted. They do not describe bugs that are known to have caused harm; they are places where the rules are looser or more surprising than a reader might expect. Each is a candidate for a separate XIP. None of them is changed by this XIP.
+
+# '''Transaction id depends on the public key.''' The <code>txid</code> includes <code>public_key</code>, but the signing hash does not. From the registry activation a sender's transaction may omit the key once it is registered. The reference validation uses the key in the transaction when it is present and accepts an omitted key when one is registered, so both forms of a transaction verify. In principle this means that a relaying party that sees a transaction without the key can add the (public, registered) key, or remove it from one that has it, and produce a different <code>txid</code> for the same signed content. Whether a given node accepts both forms depends on its validation and mempool rules; this should be confirmed by a test. A fix would be a hard-fork style change to the definition of the <code>txid</code> or a rule that forbids a redundant key.
+# '''Two address forms per key.''' Because the account key is the address string, the Base58Check and Bech32 addresses of one public key are two separate accounts with separate balances and nonces. This is not harmful but wallet authors should be aware of it.
+# '''Unvalidated header strings.''' <code>miner_pubkey</code>, <code>miner_signature</code> (and <code>mined_at</code>) are committed by the block hash, but no consensus rule checks their content. They are empty in blocks produced by the reference miner.
+# '''Soft fork signalling.''' The code contains a table of soft-fork deployments with a single entry (<code>disable_legacy_addresses</code>), which is switched off (<code>NEVER_ACTIVE</code>); when active, it would reject non-Bech32 addresses. The block version rule requires an exact value (1). Therefore version-bit signalling by miners cannot be used by miners without a change to that rule. A future soft fork would have to be scheduled with an activation height instead (XIP-1 requires an activation height anyway).
+# '''Timestamp lower bound.''' A block's timestamp must not be earlier than its parent's. There is no median-time-past lower bound, although the retarget (Section 8.2) uses MTP to measure a window.
+# '''Reserved fields.''' <code>code</code>, <code>storage</code> (accounts) and <code>output_script</code> (transactions) are encoded, hashed and part of the state, but no rule uses them yet.
+# '''Placeholders.''' The mainnet activation heights in Section 9.2 are placeholders. Because the network produces about 5,760 blocks per day, a placeholder that was chosen early may already be below the tip. It must be checked before every release.
+
+==Rationale==
+
+* '''Why an Informational XIP.''' Later XIPs need something to refer to. Writing the baseline as a document, with a software version, lets other XIPs say "this changes Section 7.4 item 5 of XIP-2". It also creates a second description of the rules that can be compared against the code by independent reviewers.
+* '''Why the observation section.''' A baseline specification is the first time the rules are read as a whole, without the code's structure. Points that surprised the reader are recorded rather than lost.
+* '''Why derived from code.''' The project's documentation states that the code is authoritative. This XIP follows that: it adds no rule, and where it is unclear the code decides.
+
+==Backwards Compatibility==
+
+Not applicable. This XIP describes the existing protocol and does not change it.
+
+==Reference Implementation==
+
+Release 0.3.0 of the XEPAY repository. Normative pointers: <code>src/consensus/spec.rs</code> (constants), <code>src/consensus/rules.rs</code> (rule schedule, activations), <code>src/block.rs</code> (header, hash, Merkle root, work), <code>src/transaction.rs</code> (fields, <code>txid</code>, signing hash), <code>src/validation.rs</code> (validity rules), <code>src/blockchain.rs</code> (reward, retarget, block connection), <code>src/storage/</code> (account, state, trie), <code>src/dilithium/</code> (keys, signing, addresses), <code>src/base58check.rs</code>, <code>src/bech32.rs</code>.
+
+==Test Cases==
+
+The repository's test suite and the <code>xephash vectors</code> tool are the sources of test vectors. Vectors for the proof-of-work function are in XIP-3. Implementers of a second node should additionally check that they reproduce, from the genesis parameters, the genesis hashes of Section 2.
+
+==Security Considerations==
+
+This document does not change the protocol, so it adds no new risk by itself. Two cautions apply to its use. First, an independent implementation based only on this text may differ from the reference implementation in details that the text does not mention; any such difference is a consensus split risk, and should be reported so that the text can be corrected. Second, the observations in Section 11 may contain issues with security impact (item 1 in particular). Disclosure of anything that turns out to be exploitable should follow the project's security policy before a public XIP is written about it.
+
+==References==
+
+* XIP-1: XIP Purpose and Guidelines
+* XIP-3: Xephash v1 Proof of Work
+* NIST FIPS 202: SHA-3 Standard
+* NIST FIPS 204: Module-Lattice-Based Digital Signature Standard (ML-DSA)
+* RFC 2119, RFC 8174: requirement keywords
+* The public Bech32 specification (checksummed Base32 address encoding)
+* XEPAY repository documentation: <code>docs/SPECIFICATION.md</code>, <code>docs/CONSENSUS.md</code>, <code>docs/GENESIS_AND_RULES.md</code>, <code>docs/CHECKPOINTS.md</code>, <code>docs/P2P_NETWORK.md</code>
